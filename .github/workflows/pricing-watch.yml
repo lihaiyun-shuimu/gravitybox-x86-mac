@@ -293,15 +293,7 @@ jobs:
               hasPageAlerts ||
               process.env.GATE_PASSED !== 'true';
 
-            const existing = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              per_page: 100,
-            });
-            const match = existing.data.find(issue => !issue.pull_request && issue.title === title);
-
-            if (needsIssue) {
+            const buildIssueBody = () => {
               const headerLine = process.env.DECISION === 'fetch_failed'
                 ? 'Automated daily pricing watch failed to fetch or parse one or more upstream pricing pages or Antigravity model docs. Please inspect the alerts below.'
                 : 'Automated daily pricing watch detected rate divergence, unverified new models, or upcoming promotional expiry.';
@@ -318,7 +310,43 @@ jobs:
                 '',
                 'Please review and run `node tools/sync-pricing-feed.mjs --write` if manually adjusting `assets/model-catalog.json`.'
               );
-              const body = bodyParts.join('\n');
+              return bodyParts.join('\n');
+            };
+
+            const fallbackWhenIssuesDisabled = async () => {
+              core.warning('Issues are disabled in this repository; skipping Pricing Watch alert issue sync.');
+              if (needsIssue) {
+                await core.summary
+                  .addHeading('Pricing Watch Alert (Issues Disabled)')
+                  .addRaw(buildIssueBody(), true)
+                  .write();
+              }
+            };
+
+            if (context.payload.repository && context.payload.repository.has_issues === false) {
+              await fallbackWhenIssuesDisabled();
+              return;
+            }
+
+            let existing;
+            try {
+              existing = await github.rest.issues.listForRepo({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                state: 'open',
+                per_page: 100,
+              });
+            } catch (err) {
+              if (err && (err.status === 410 || /issues has been disabled/i.test(String(err.message || '')))) {
+                await fallbackWhenIssuesDisabled();
+                return;
+              }
+              throw err;
+            }
+            const match = existing.data.find(issue => !issue.pull_request && issue.title === title);
+
+            if (needsIssue) {
+              const body = buildIssueBody();
 
               if (match) {
                 if (match.body !== body) {
